@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ExitLens — can you actually exit this Solana token?</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:820px;margin:2rem auto;padding:0 1rem;line-height:1.5;color:#111}
+input,button{font-size:1rem;padding:.5rem;margin:.25rem 0}
+#mint{width:100%} .grade{font-size:3rem;font-weight:800}
+table{border-collapse:collapse;width:100%;font-size:.9rem}td,th{border-bottom:1px solid #ddd;padding:.35rem;text-align:left}
+small{color:#555}.flag{color:#b00}
+</style></head><body>
+<h1>ExitLens</h1>
+<p>Buying is easy. <b>Exiting is the trade.</b> Paste a Solana token mint and your sell size;
+ExitLens pulls every DEX pool (CoinGecko onchain data via GeckoTerminal's public API) and grades
+how hard it would be to get out — depth, concentration, churn, estimated slippage.</p>
+<label>Solana token mint<br><input id="mint" placeholder="e.g. So11111111111111111111111111111111111111112"></label><br>
+<label>Sell size (USD) <input id="sell" type="number" value="1000" min="1"></label>
+<button id="go">Run exit test</button>
+<button id="sample">Try wrapped SOL</button>
+<div id="out"></div>
+<p><small>Slippage is a constant-product estimate from reported reserves, not a router quote.
+Does not check mint/freeze authority or holder concentration. Not financial advice.
+Built solo with AI coding assistance for Superteam Build Station Winter Challenge.
+Code: <a href="https://github.com/cyugui869-prog/exitlens">github.com/cyugui869-prog/exitlens</a></small></p>
+<script>
+const fnum=v=>{const n=parseFloat(v);return isNaN(n)?0:n};
+function analyse(pools,sell){
+  const total=pools.reduce((s,p)=>s+fnum(p.reserve_in_usd),0);
+  const rows=pools.map(p=>{const liq=fnum(p.reserve_in_usd),vol=fnum(p.volume_usd&&p.volume_usd.h24);
+    const side=liq/2;return{name:p.name||'?',liq,vol,
+      chg:fnum(p.price_change_percentage&&p.price_change_percentage.h24),
+      vl:liq?vol/liq:null,share:total?liq/total*100:null,
+      slip:side?sell/(side+sell)*100:null};}).sort((a,b)=>b.liq-a.liq);
+  const flags=[];
+  if(total<10000)flags.push('Total liquidity $'+Math.round(total).toLocaleString()+' is thin (<$10k).');
+  if(rows.length&&rows[0].share>80)flags.push(Math.round(rows[0].share)+'% of liquidity sits in one pool — single point of failure.');
+  if(rows.length&&rows[0].slip!==null&&rows[0].slip>5)flags.push('Estimated slippage selling $'+sell.toLocaleString()+' in the deepest pool exceeds 5%.');
+  if(rows.some(r=>r.vl>3))flags.push('24h volume is >3x liquidity in at least one pool — churn/wash-trading risk.');
+  let score=100;const reasons=[];
+  if(total<10000){score-=40;reasons.push('thin total liquidity');}
+  else if(total<100000){score-=20;reasons.push('modest total liquidity');}
+  else if(total<1000000){score-=8;reasons.push('mid-size liquidity');}
+  if(rows.length){
+    if(rows[0].share>80){score-=20;reasons.push('single-pool concentration');}
+    else if(rows[0].share>60){score-=10;reasons.push('high pool concentration');}
+    const s=rows[0].slip;
+    if(s!==null){if(s>10){score-=30;reasons.push('severe exit slippage');}
+      else if(s>5){score-=18;reasons.push('high exit slippage');}
+      else if(s>1){score-=8;reasons.push('noticeable exit slippage');}}
+    if(rows.some(r=>r.vl>3)){score-=12;reasons.push('volume churn vs depth');}
+  }
+  score=Math.max(0,Math.min(100,score));
+  const grade=score>=85?'A':score>=70?'B':score>=55?'C':score>=40?'D':'F';
+  return{total,rows,flags,grade,score,reasons:reasons.length?reasons:['deep, distributed liquidity']};
+}
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function run(){
+  const mint=document.getElementById('mint').value.trim();
+  const sell=Math.max(1,parseFloat(document.getElementById('sell').value)||1000);
+  const out=document.getElementById('out');
+  if(!mint){out.innerHTML='<p class="flag">Paste a mint address first.</p>';return;}
+  out.innerHTML='<p>Fetching pools…</p>';
+  try{
+    const r=await fetch('https://api.geckoterminal.com/api/v2/networks/solana/tokens/'+encodeURIComponent(mint)+'/pools');
+    if(!r.ok)throw new Error('API '+r.status);
+    const data=await r.json();
+    const pools=(data.data||[]).map(d=>d.attributes||{});
+    if(!pools.length){out.innerHTML='<p class="flag">No DEX pools found for this mint on Solana.</p>';return;}
+    const a=analyse(pools,sell);
+    out.innerHTML='<p class="grade">'+a.grade+' <small>'+a.score+'/100 — '+esc(a.reasons.join(', '))+'</small></p>'
+      +'<p>Total DEX liquidity <b>$'+Math.round(a.total).toLocaleString()+'</b> across '+a.rows.length
+      +' pool(s) (first API page). Exit test: selling $'+sell.toLocaleString()+'.</p>'
+      +'<table><tr><th>Pool</th><th>Liquidity</th><th>Vol 24h</th><th>Vol/Liq</th><th>Δ24h</th><th>Est. slippage</th></tr>'
+      +a.rows.slice(0,8).map(r=>'<tr><td>'+esc(r.name)+'</td><td>$'+Math.round(r.liq).toLocaleString()
+        +'</td><td>$'+Math.round(r.vol).toLocaleString()+'</td><td>'+(r.vl===null?'n/a':r.vl.toFixed(2))
+        +'</td><td>'+(r.chg>=0?'+':'')+r.chg.toFixed(1)+'%</td><td>'
+        +(r.slip===null?'n/a':r.slip.toFixed(2)+'%')+'</td></tr>').join('')+'</table>'
+      +'<h3>Risk flags</h3>'+(a.flags.length?a.flags.map(f=>'<p class="flag">• '+esc(f)+'</p>').join('')
+        :'<p>None triggered by the current rules. That is not a safety guarantee.</p>');
+  }catch(e){out.innerHTML='<p class="flag">Could not fetch pool data ('+esc(e.message)+'). Check the mint, or retry — the public API rate-limits.</p>';}
+}
+document.getElementById('go').onclick=run;
+document.getElementById('sample').onclick=()=>{document.getElementById('mint').value='So11111111111111111111111111111111111111112';run();};
+if(typeof module!=='undefined')module.exports={analyse};
+</script></body></html>
