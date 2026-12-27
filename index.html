@@ -12,19 +12,30 @@ small{color:#555}.flag{color:#b00}
 <h1>ExitLens</h1>
 <p>Buying is easy. <b>Exiting is the trade.</b> Paste a Solana token mint and your sell size;
 ExitLens pulls every DEX pool (CoinGecko onchain data via GeckoTerminal's public API) and grades
-how hard it would be to get out — depth, concentration, churn, estimated slippage.</p>
+how hard it would be to get out — depth, concentration, churn, estimated slippage, and whether anyone still holds mint/freeze authority over your exit (Solana RPC).</p>
 <label>Solana token mint<br><input id="mint" placeholder="e.g. So11111111111111111111111111111111111111112"></label><br>
 <label>Sell size (USD) <input id="sell" type="number" value="1000" min="1"></label>
 <button id="go">Run exit test</button>
 <button id="sample">Try wrapped SOL</button>
+<button id="share">Copy shareable link</button>
 <div id="out"></div>
 <p><small>Slippage is a constant-product estimate from reported reserves, not a router quote.
-Does not check mint/freeze authority or holder concentration. Not financial advice.
+Mint/freeze authority is read live from Solana RPC (getAccountInfo); holder concentration is not checked yet. Not financial advice.
 Built solo with AI coding assistance for Superteam Build Station Winter Challenge.
 Code: <a href="https://github.com/cyugui869-prog/exitlens">github.com/cyugui869-prog/exitlens</a></small></p>
 <script>
 const fnum=v=>{const n=parseFloat(v);return isNaN(n)?0:n};
-function analyse(pools,sell){
+function authorityRisk(info){
+  if(!info)return{known:false,penalty:0,flags:[],reasons:[]};
+  const flags=[],reasons=[];let penalty=0;
+  if(info.mintAuthority){penalty+=25;reasons.push('mint authority retained');
+    flags.push('Mint authority is still held ('+info.mintAuthority+') — supply can be inflated, diluting your exit.');}
+  if(info.freezeAuthority){penalty+=25;reasons.push('freeze authority retained');
+    flags.push('Freeze authority is still held ('+info.freezeAuthority+') — your token account can be frozen, blocking exit entirely.');}
+  return{known:true,penalty,flags,reasons,
+    mintAuthority:info.mintAuthority||null,freezeAuthority:info.freezeAuthority||null};
+}
+function analyse(pools,sell,auth){
   const total=pools.reduce((s,p)=>s+fnum(p.reserve_in_usd),0);
   const rows=pools.map(p=>{const liq=fnum(p.reserve_in_usd),vol=fnum(p.volume_usd&&p.volume_usd.h24);
     const side=liq/2;return{name:p.name||'?',liq,vol,
@@ -49,9 +60,11 @@ function analyse(pools,sell){
       else if(s>1){score-=8;reasons.push('noticeable exit slippage');}}
     if(rows.some(r=>r.vl>3)){score-=12;reasons.push('volume churn vs depth');}
   }
+  const ar=authorityRisk(auth);
+  score-=ar.penalty;reasons.push(...ar.reasons);flags.push(...ar.flags);
   score=Math.max(0,Math.min(100,score));
   const grade=score>=85?'A':score>=70?'B':score>=55?'C':score>=40?'D':'F';
-  return{total,rows,flags,grade,score,reasons:reasons.length?reasons:['deep, distributed liquidity']};
+  return{total,rows,flags,grade,score,authority:ar,reasons:reasons.length?reasons:['deep, distributed liquidity']};
 }
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function run(){
@@ -66,10 +79,20 @@ async function run(){
     const data=await r.json();
     const pools=(data.data||[]).map(d=>d.attributes||{});
     if(!pools.length){out.innerHTML='<p class="flag">No DEX pools found for this mint on Solana.</p>';return;}
-    const a=analyse(pools,sell);
+    let auth=null;
+    try{const rr=await fetch('https://api.mainnet-beta.solana.com',{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getAccountInfo',
+        params:[mint,{encoding:'jsonParsed'}]})});
+      const rd=await rr.json();
+      auth=rd&&rd.result&&rd.result.value&&rd.result.value.data&&rd.result.value.data.parsed
+        ?rd.result.value.data.parsed.info:null;}catch(e){auth=null;}
+    const a=analyse(pools,sell,auth);
     out.innerHTML='<p class="grade">'+a.grade+' <small>'+a.score+'/100 — '+esc(a.reasons.join(', '))+'</small></p>'
       +'<p>Total DEX liquidity <b>$'+Math.round(a.total).toLocaleString()+'</b> across '+a.rows.length
       +' pool(s) (first API page). Exit test: selling $'+sell.toLocaleString()+'.</p>'
+      +'<p>Mint authority: <b>'+(a.authority.known?(a.authority.mintAuthority?esc(a.authority.mintAuthority):'renounced ✓'):'RPC unavailable — not checked')
+      +'</b> · Freeze authority: <b>'+(a.authority.known?(a.authority.freezeAuthority?esc(a.authority.freezeAuthority):'renounced ✓'):'not checked')+'</b></p>'
       +'<table><tr><th>Pool</th><th>Liquidity</th><th>Vol 24h</th><th>Vol/Liq</th><th>Δ24h</th><th>Est. slippage</th></tr>'
       +a.rows.slice(0,8).map(r=>'<tr><td>'+esc(r.name)+'</td><td>$'+Math.round(r.liq).toLocaleString()
         +'</td><td>$'+Math.round(r.vol).toLocaleString()+'</td><td>'+(r.vl===null?'n/a':r.vl.toFixed(2))
@@ -80,6 +103,16 @@ async function run(){
   }catch(e){out.innerHTML='<p class="flag">Could not fetch pool data ('+esc(e.message)+'). Check the mint, or retry — the public API rate-limits.</p>';}
 }
 document.getElementById('go').onclick=run;
+document.getElementById('share').onclick=async()=>{
+  const m=document.getElementById('mint').value.trim();
+  const sv=document.getElementById('sell').value||'1000';
+  const url=location.origin+location.pathname+'?mint='+encodeURIComponent(m)+'&sell='+encodeURIComponent(sv);
+  try{await navigator.clipboard.writeText(url);
+    document.getElementById('out').innerHTML='<p>Shareable link copied: '+esc(url)+'</p>';}
+  catch(e){document.getElementById('out').innerHTML='<p>Shareable link: '+esc(url)+'</p>';}};
+(function(){const q=new URLSearchParams(location.search);
+  if(q.get('mint')){document.getElementById('mint').value=q.get('mint');
+    if(q.get('sell'))document.getElementById('sell').value=q.get('sell');run();}})();
 document.getElementById('sample').onclick=()=>{document.getElementById('mint').value='So11111111111111111111111111111111111111112';run();};
-if(typeof module!=='undefined')module.exports={analyse};
+if(typeof module!=='undefined')module.exports={analyse,authorityRisk};
 </script></body></html>
