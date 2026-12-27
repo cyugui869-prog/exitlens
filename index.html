@@ -80,13 +80,16 @@ async function run(){
     const pools=(data.data||[]).map(d=>d.attributes||{});
     if(!pools.length){out.innerHTML='<p class="flag">No DEX pools found for this mint on Solana.</p>';return;}
     let auth=null;
-    try{const rr=await fetch('https://api.mainnet-beta.solana.com',{method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getAccountInfo',
-        params:[mint,{encoding:'jsonParsed'}]})});
-      const rd=await rr.json();
-      auth=rd&&rd.result&&rd.result.value&&rd.result.value.data&&rd.result.value.data.parsed
-        ?rd.result.value.data.parsed.info:null;}catch(e){auth=null;}
+    for(const rpc of ['https://solana-rpc.publicnode.com','https://api.mainnet-beta.solana.com']){
+      try{const rr=await fetch(rpc,{method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getAccountInfo',
+          params:[mint,{encoding:'jsonParsed'}]})});
+        if(!rr.ok)continue;
+        const rd=await rr.json();
+        auth=rd&&rd.result&&rd.result.value&&rd.result.value.data&&rd.result.value.data.parsed
+          ?rd.result.value.data.parsed.info:null;
+        if(auth)break;}catch(e){auth=null;}}
     const a=analyse(pools,sell,auth);
     out.innerHTML='<p class="grade">'+a.grade+' <small>'+a.score+'/100 — '+esc(a.reasons.join(', '))+'</small></p>'
       +'<p>Total DEX liquidity <b>$'+Math.round(a.total).toLocaleString()+'</b> across '+a.rows.length
