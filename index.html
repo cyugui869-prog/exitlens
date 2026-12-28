@@ -20,7 +20,7 @@ how hard it would be to get out — depth, concentration, churn, estimated slipp
 <button id="share">Copy shareable link</button>
 <div id="out"></div>
 <p><small>Slippage is a constant-product estimate from reported reserves, not a router quote.
-Mint/freeze authority is read live from Solana RPC (getAccountInfo); holder concentration is not checked yet. Not financial advice.
+Mint/freeze authority and top-holder concentration are read live from Solana RPC (getAccountInfo, getTokenLargestAccounts, getTokenSupply); if RPC is unavailable they show as not checked and add no penalty. Not financial advice.
 Built solo with AI coding assistance for Superteam Build Station Winter Challenge.
 Code: <a href="https://github.com/cyugui869-prog/exitlens">github.com/cyugui869-prog/exitlens</a></small></p>
 <script>
@@ -35,7 +35,17 @@ function authorityRisk(info){
   return{known:true,penalty,flags,reasons,
     mintAuthority:info.mintAuthority||null,freezeAuthority:info.freezeAuthority||null};
 }
-function analyse(pools,sell,auth){
+function holderRisk(h){
+  if(!h||h.top10Pct===null||h.top10Pct===undefined)return{known:false,penalty:0,flags:[],reasons:[],top1Pct:null,top10Pct:null};
+  const flags=[],reasons=[];let penalty=0;
+  if(h.top10Pct>90){penalty+=25;reasons.push('top-10 holders own >90% of supply');}
+  else if(h.top10Pct>70){penalty+=15;reasons.push('top-10 holders own >70% of supply');}
+  else if(h.top10Pct>50){penalty+=8;reasons.push('top-10 holders own >50% of supply');}
+  if(penalty)flags.push('Top 10 token accounts hold '+h.top10Pct.toFixed(1)+'% of supply (largest single account '
+    +h.top1Pct.toFixed(1)+'%) — a few wallets can flood the exit. Note: LP/pool and exchange accounts can appear here, so read it with the pool table.');
+  return{known:true,penalty,flags,reasons,top1Pct:h.top1Pct,top10Pct:h.top10Pct};
+}
+function analyse(pools,sell,auth,holders){
   const total=pools.reduce((s,p)=>s+fnum(p.reserve_in_usd),0);
   const rows=pools.map(p=>{const liq=fnum(p.reserve_in_usd),vol=fnum(p.volume_usd&&p.volume_usd.h24);
     const side=liq/2;return{name:p.name||'?',liq,vol,
@@ -62,9 +72,11 @@ function analyse(pools,sell,auth){
   }
   const ar=authorityRisk(auth);
   score-=ar.penalty;reasons.push(...ar.reasons);flags.push(...ar.flags);
+  const hr=holderRisk(holders);
+  score-=hr.penalty;reasons.push(...hr.reasons);flags.push(...hr.flags);
   score=Math.max(0,Math.min(100,score));
   const grade=score>=85?'A':score>=70?'B':score>=55?'C':score>=40?'D':'F';
-  return{total,rows,flags,grade,score,authority:ar,reasons:reasons.length?reasons:['deep, distributed liquidity']};
+  return{total,rows,flags,grade,score,authority:ar,holders:hr,reasons:reasons.length?reasons:['deep, distributed liquidity']};
 }
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function run(){
@@ -90,12 +102,29 @@ async function run(){
         auth=rd&&rd.result&&rd.result.value&&rd.result.value.data&&rd.result.value.data.parsed
           ?rd.result.value.data.parsed.info:null;
         if(auth)break;}catch(e){auth=null;}}
-    const a=analyse(pools,sell,auth);
+    let holders=null;
+    for(const rpc of ['https://solana-rpc.publicnode.com','https://api.mainnet-beta.solana.com']){
+      try{
+        const call=async(method)=>{const rr=await fetch(rpc,{method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({jsonrpc:'2.0',id:1,method,params:[mint]})});
+          if(!rr.ok)throw new Error('RPC '+rr.status);return rr.json();};
+        const [largest,supply]=await Promise.all([call('getTokenLargestAccounts'),call('getTokenSupply')]);
+        const accounts=largest&&largest.result&&largest.result.value;
+        const totalSupply=supply&&supply.result&&supply.result.value&&supply.result.value.uiAmount;
+        if(Array.isArray(accounts)&&accounts.length&&totalSupply>0){
+          const amounts=accounts.map(x=>x.uiAmount||0).sort((x,y)=>y-x);
+          holders={top1Pct:amounts[0]/totalSupply*100,
+            top10Pct:amounts.slice(0,10).reduce((s,v)=>s+v,0)/totalSupply*100};
+          break;}
+      }catch(e){holders=null;}}
+    const a=analyse(pools,sell,auth,holders);
     out.innerHTML='<p class="grade">'+a.grade+' <small>'+a.score+'/100 — '+esc(a.reasons.join(', '))+'</small></p>'
       +'<p>Total DEX liquidity <b>$'+Math.round(a.total).toLocaleString()+'</b> across '+a.rows.length
       +' pool(s) (first API page). Exit test: selling $'+sell.toLocaleString()+'.</p>'
       +'<p>Mint authority: <b>'+(a.authority.known?(a.authority.mintAuthority?esc(a.authority.mintAuthority):'renounced ✓'):'RPC unavailable — not checked')
       +'</b> · Freeze authority: <b>'+(a.authority.known?(a.authority.freezeAuthority?esc(a.authority.freezeAuthority):'renounced ✓'):'not checked')+'</b></p>'
+      +'<p>Holder concentration: <b>'+(a.holders.known?('top account '+a.holders.top1Pct.toFixed(1)+'% · top 10 '+a.holders.top10Pct.toFixed(1)+'% of supply'):'RPC unavailable — not checked')+'</b></p>'
       +'<table><tr><th>Pool</th><th>Liquidity</th><th>Vol 24h</th><th>Vol/Liq</th><th>Δ24h</th><th>Est. slippage</th></tr>'
       +a.rows.slice(0,8).map(r=>'<tr><td>'+esc(r.name)+'</td><td>$'+Math.round(r.liq).toLocaleString()
         +'</td><td>$'+Math.round(r.vol).toLocaleString()+'</td><td>'+(r.vl===null?'n/a':r.vl.toFixed(2))
@@ -117,5 +146,5 @@ document.getElementById('share').onclick=async()=>{
   if(q.get('mint')){document.getElementById('mint').value=q.get('mint');
     if(q.get('sell'))document.getElementById('sell').value=q.get('sell');run();}})();
 document.getElementById('sample').onclick=()=>{document.getElementById('mint').value='So11111111111111111111111111111111111111112';run();};
-if(typeof module!=='undefined')module.exports={analyse,authorityRisk};
+if(typeof module!=='undefined')module.exports={analyse,authorityRisk,holderRisk};
 </script></body></html>
