@@ -45,6 +45,12 @@ function holderRisk(h){
     +h.top1Pct.toFixed(1)+'%) — a few wallets can flood the exit. Note: LP/pool and exchange accounts can appear here, so read it with the pool table.');
   return{known:true,penalty,flags,reasons,top1Pct:h.top1Pct,top10Pct:h.top10Pct};
 }
+function exitLadder(deepestLiq){
+  // Inverse of slip=sell/(side+sell): max sell keeping slippage <= t is side*t/(1-t).
+  const side=deepestLiq/2;
+  if(!side)return null;
+  return [0.01,0.02,0.05].map(t=>({maxSlipPct:t*100,maxSellUsd:side*t/(1-t)}));
+}
 function analyse(pools,sell,auth,holders){
   const total=pools.reduce((s,p)=>s+fnum(p.reserve_in_usd),0);
   const rows=pools.map(p=>{const liq=fnum(p.reserve_in_usd),vol=fnum(p.volume_usd&&p.volume_usd.h24);
@@ -76,7 +82,7 @@ function analyse(pools,sell,auth,holders){
   score-=hr.penalty;reasons.push(...hr.reasons);flags.push(...hr.flags);
   score=Math.max(0,Math.min(100,score));
   const grade=score>=85?'A':score>=70?'B':score>=55?'C':score>=40?'D':'F';
-  return{total,rows,flags,grade,score,authority:ar,holders:hr,reasons:reasons.length?reasons:['deep, distributed liquidity']};
+  return{total,rows,flags,grade,score,authority:ar,holders:hr,ladder:rows.length?exitLadder(rows[0].liq):null,reasons:reasons.length?reasons:['deep, distributed liquidity']};
 }
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function run(){
@@ -125,6 +131,9 @@ async function run(){
       +'<p>Mint authority: <b>'+(a.authority.known?(a.authority.mintAuthority?esc(a.authority.mintAuthority):'renounced ✓'):'RPC unavailable — not checked')
       +'</b> · Freeze authority: <b>'+(a.authority.known?(a.authority.freezeAuthority?esc(a.authority.freezeAuthority):'renounced ✓'):'not checked')+'</b></p>'
       +'<p>Holder concentration: <b>'+(a.holders.known?('top account '+a.holders.top1Pct.toFixed(1)+'% · top 10 '+a.holders.top10Pct.toFixed(1)+'% of supply'):'RPC unavailable — not checked')+'</b></p>'
+      +(a.ladder?'<p>Exit ladder (deepest pool, constant-product estimate): sell up to <b>'
+        +a.ladder.map(l=>'$'+Math.round(l.maxSellUsd).toLocaleString()+' at \u2264'+l.maxSlipPct+'% slippage').join('</b> · <b>')
+        +'</b>. Bigger than that and the pool, not the market, sets your price.</p>':'')
       +'<table><tr><th>Pool</th><th>Liquidity</th><th>Vol 24h</th><th>Vol/Liq</th><th>Δ24h</th><th>Est. slippage</th></tr>'
       +a.rows.slice(0,8).map(r=>'<tr><td>'+esc(r.name)+'</td><td>$'+Math.round(r.liq).toLocaleString()
         +'</td><td>$'+Math.round(r.vol).toLocaleString()+'</td><td>'+(r.vl===null?'n/a':r.vl.toFixed(2))
@@ -146,5 +155,5 @@ document.getElementById('share').onclick=async()=>{
   if(q.get('mint')){document.getElementById('mint').value=q.get('mint');
     if(q.get('sell'))document.getElementById('sell').value=q.get('sell');run();}})();
 document.getElementById('sample').onclick=()=>{document.getElementById('mint').value='So11111111111111111111111111111111111111112';run();};
-if(typeof module!=='undefined')module.exports={analyse,authorityRisk,holderRisk};
+if(typeof module!=='undefined')module.exports={analyse,authorityRisk,holderRisk,exitLadder};
 </script></body></html>
